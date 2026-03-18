@@ -5,7 +5,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
-namespace DisplayItemValue
+namespace UsefulBitcoin
 {
 
     public class ModBehaviour : Duckov.Modding.ModBehaviour
@@ -24,7 +24,7 @@ namespace DisplayItemValue
         }
         void Awake()
         {
-            Debug.Log("DisplayItemValue Loaded!!!");
+            Debug.Log("UsefulBitcoin Loaded!!!");
         }
         void OnDestroy()
         {

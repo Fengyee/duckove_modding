@@ -1,0 +1,211 @@
+﻿using System;
+using System.Reflection;
+using Cysharp.Threading.Tasks;
+using Duckov.BlackMarkets;
+using Duckov.BlackMarkets.UI;
+using Duckov.Modding;
+using ItemStatsSystem;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace UsefulBitcoin
+{
+    // 游戏会按 info.ini 的 name=UsefulBitcoin 加载此类（UsefulBitcoin.ModBehaviour）:contentReference[oaicite:5]{index=5}
+    public class ModBehaviour : Duckov.Modding.ModBehaviour
+    {
+        const int BitcoinItemID = 388; // bitcoin
+        const int LiuTaoItemID = 1182;  // 刘涛
+        const int ExchangeAmountPerClick = 1; // 每次兑换数量，1:1
+
+        // 反射缓存
+        FieldInfo _fiDemandPanel, _fiSupplyPanel, _fiBtnDemand, _fiBtnSupply;
+        BlackMarketView _view;
+        DemandPanel _demand;
+        SupplyPanel _supply;
+        Button _btnDemand, _btnSupply, _btnBitcoin;
+        BitcoinPanel _bitcoinPanel;
+        bool _injected;
+
+        void Start()
+        {
+            // 简单的轮询：当 BlackMarketView 出现且尚未注入，就注入 UI。
+            // （BlackMarketView 没有公开事件；用 Update 监听实例出现最稳妥）
+            InvokeRepeating(nameof(TryInjectOnce), 1f, 1f);
+        }
+
+        void TryInjectOnce()
+        {
+            if (_injected) return;
+            _view = BlackMarketView.Instance;
+            if (_view == null || BlackMarket.Instance == null) return;
+
+            // 反射拿到私有字段
+            var t = typeof(BlackMarketView);
+            _fiDemandPanel = t.GetField("demandPanel", BindingFlags.NonPublic | BindingFlags.Instance);
+            _fiSupplyPanel = t.GetField("supplyPanel", BindingFlags.NonPublic | BindingFlags.Instance);
+            _fiBtnDemand  = t.GetField("btn_demandPanel", BindingFlags.NonPublic | BindingFlags.Instance);
+            _fiBtnSupply  = t.GetField("btn_supplyPanel", BindingFlags.NonPublic | BindingFlags.Instance);
+
+            _demand = (DemandPanel)_fiDemandPanel.GetValue(_view);
+            _supply = (SupplyPanel)_fiSupplyPanel.GetValue(_view);
+            _btnDemand = (Button)_fiBtnDemand.GetValue(_view);
+            _btnSupply = (Button)_fiBtnSupply.GetValue(_view);
+
+            if (_demand == null || _supply == null || _btnDemand == null || _btnSupply == null)
+            {
+                Debug.LogError("[UsefulBitcoin] 找不到黑市面板或按钮，注入失败。");
+                return;
+            }
+
+            // 1) 创建 Bitcoin Panel（与 demand/supply 平级）
+            var panelGO = new GameObject("BitcoinPanel", typeof(RectTransform));
+            panelGO.transform.SetParent(_demand.transform.parent, false);
+            var panelRT = panelGO.GetComponent<RectTransform>();
+
+            // ★ 复制 demandPanel 的布局（位置/锚点/大小）
+            var demandRT = _demand.GetComponent<RectTransform>();
+            panelRT.anchorMin = demandRT.anchorMin;
+            panelRT.anchorMax = demandRT.anchorMax;
+            panelRT.pivot = demandRT.pivot;
+            panelRT.sizeDelta = demandRT.sizeDelta;
+            panelRT.anchoredPosition = demandRT.anchoredPosition;
+
+            // ★ 放在和 demand 一样的层级序号（不会压住顶部按钮）
+            panelGO.transform.SetSiblingIndex(_demand.transform.GetSiblingIndex());
+
+            panelGO.SetActive(false);
+            _bitcoinPanel = panelGO.AddComponent<BitcoinPanel>();
+            _bitcoinPanel.Setup(BlackMarket.Instance, BitcoinItemID, LiuTaoItemID, ExchangeAmountPerClick);
+
+
+            // 2) 克隆一个按钮作为“Bitcoin”
+            _btnBitcoin = Instantiate(_btnSupply, _btnSupply.transform.parent);
+            _btnBitcoin.name = "btn_bitcoinPanel";
+
+            // ★ 把所有 TMP 文本都改掉（有的按钮有“常态/选中”两层文字）
+            // 2.1 先移除/禁用会改字的脚本（保留 Button/Image/RectTransform/TMP/CanvasRenderer/LayoutElement）
+            StripOverwritingBehaviours(_btnBitcoin.gameObject);
+            ReplaceAllTMPTexts(_btnBitcoin.gameObject, "Bitcoin");   // 或改成 "比特币"
+
+            // ★ 不手动改 anchoredPosition —— 交给父节点的 HorizontalLayoutGroup 排版
+            //   如果父节点没有 LayoutGroup，才用回退方案：在 Supply 右侧偏移一格
+            var layout = _btnSupply.transform.parent.GetComponent<UnityEngine.UI.HorizontalLayoutGroup>();
+            if (layout == null)
+            {
+                var bitcoinRt = _btnBitcoin.GetComponent<RectTransform>();
+                var supplyRt = _btnSupply.GetComponent<RectTransform>();
+                bitcoinRt.anchorMin = supplyRt.anchorMin;
+                bitcoinRt.anchorMax = supplyRt.anchorMax;
+                bitcoinRt.pivot = supplyRt.pivot;
+                bitcoinRt.sizeDelta = supplyRt.sizeDelta;
+                bitcoinRt.anchoredPosition = supplyRt.anchoredPosition + new Vector2(supplyRt.sizeDelta.x + 16f, 0f);
+            }
+            else
+            {
+                // 插在 Supply 后面，布局会自动排好
+                _btnBitcoin.transform.SetSiblingIndex(_btnSupply.transform.GetSiblingIndex() + 1);
+            }
+
+            // 2.3 再在下一帧/刷新后强制一次（防止其他脚本晚一步改回去）
+            Cysharp.Threading.Tasks.UniTask.Void(async () =>
+            {
+                await Cysharp.Threading.Tasks.UniTask.Yield();
+                ReplaceAllTMPTexts(_btnBitcoin.gameObject, "Bitcoin"); // 或 "比特币"
+            });
+
+
+            // 排列按钮：让 Bitcoin 紧随 Supply 之后（简单平移一下锚点/位置）
+            var rt = _btnBitcoin.GetComponent<RectTransform>();
+            var srcRt = _btnSupply.GetComponent<RectTransform>();
+            rt.anchorMin = srcRt.anchorMin;
+            rt.anchorMax = srcRt.anchorMax;
+            rt.pivot     = srcRt.pivot;
+            rt.sizeDelta = srcRt.sizeDelta;
+            rt.anchoredPosition = srcRt.anchoredPosition + new Vector2(rt.sizeDelta.x + 16f, 0f);
+
+            // 3) 绑定点击切换逻辑
+            _btnBitcoin.onClick.RemoveAllListeners();
+            _btnBitcoin.onClick.AddListener(() =>
+            {
+                ShowOnlyBitcoin();
+            });
+
+            // 也在原按钮点击时，保证我们能正确隐藏 Bitcoin 面板
+            _btnDemand.onClick.AddListener(() =>
+            {
+                if (_bitcoinPanel) _bitcoinPanel.gameObject.SetActive(false);
+                _demand.gameObject.SetActive(true);
+                _supply.gameObject.SetActive(false);
+            });
+            _btnSupply.onClick.AddListener(() =>
+            {
+                if (_bitcoinPanel) _bitcoinPanel.gameObject.SetActive(false);
+                _demand.gameObject.SetActive(false);
+                _supply.gameObject.SetActive(true);
+            });
+
+            // 初次注入后，把 Bitcoin 面板也完成一次 Setup（黑市视图启动时会给 demand/supply 调用）
+            _bitcoinPanel.RefreshTexts(); 
+
+            _injected = true;
+            Debug.Log("[UsefulBitcoin] Bitcoin Panel 注入完成。");
+        }
+
+        void ShowOnlyBitcoin()
+        {
+            if (_bitcoinPanel == null) return;
+            _demand.gameObject.SetActive(false);
+            _supply.gameObject.SetActive(false);
+            _bitcoinPanel.gameObject.SetActive(true);
+        }
+
+        static void ReplaceAllTMPTexts(GameObject go, string newText)
+        {
+            var tmps = go.GetComponentsInChildren<TMPro.TextMeshProUGUI>(true);
+            foreach (var t in tmps) t.text = newText;
+
+            var utexts = go.GetComponentsInChildren<UnityEngine.UI.Text>(true);
+            foreach (var t in utexts) t.text = newText;
+        }
+
+        // 移除可能覆盖文字的脚本（黑名单按名称匹配，保留基础组件）
+        static void StripOverwritingBehaviours(GameObject go)
+        {
+            var keep = new System.Type[]
+            {
+                typeof(RectTransform),
+                typeof(UnityEngine.UI.Button),
+                typeof(UnityEngine.UI.Image),
+                typeof(CanvasRenderer),
+                typeof(LayoutElement),
+                typeof(TMPro.TextMeshProUGUI),
+                typeof(UnityEngine.UI.Text)
+            };
+
+            foreach (var mb in go.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (mb == null) continue;
+                var t = mb.GetType();
+                // 保留常见基础组件
+                foreach (var k in keep) if (t == k) goto CONTINUE;
+
+                string n = t.FullName ?? t.Name;
+                // 这些名字里通常是负责把“供给/需求”写回去的脚本或本地化脚本
+                if (n.Contains("Localiz", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.Contains("I18N", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.Contains("Demand", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.Contains("Supply", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.Contains("Tab", System.StringComparison.OrdinalIgnoreCase) ||
+                    n.Contains("Title", System.StringComparison.OrdinalIgnoreCase))
+                {
+                    // 不破坏按钮交互：仅禁用（如果禁用仍会改字，再 Destroy）
+                    mb.enabled = false;
+                    // 可选：Destroy(mb);
+                }
+
+            CONTINUE:;
+            }
+        }
+    }
+}

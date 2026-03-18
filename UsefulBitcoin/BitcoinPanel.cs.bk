@@ -1,0 +1,168 @@
+using System.Text;
+using System.Reflection;            // 反射
+using Cysharp.Threading.Tasks;
+using Duckov.UI;              // 提供 NotificationText
+using Duckov.Economy;           // 正确的 Cost 命名空间（有 Return/Pay）
+using Duckov.BlackMarkets;
+using ItemStatsSystem;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace UsefulBitcoin
+{
+    public class BitcoinPanel : MonoBehaviour
+    {
+        // 依赖
+        BlackMarket _market;
+        int _srcId, _dstId, _perClick;
+
+        // UI
+        TextMeshProUGUI _title;
+        TextMeshProUGUI _desc;
+        Button _btnOnce, _btnFive;
+
+        public void Setup(BlackMarket market, int sourceItemId, int targetItemId, int perClick = 1)
+        {
+            _market = market;
+            _srcId  = sourceItemId;
+            _dstId  = targetItemId;
+            _perClick = Mathf.Max(1, perClick);
+            BuildUI();
+            RefreshTexts();
+        }
+
+        public void RefreshTexts()
+        {
+            if (_title == null) return;
+
+            var src = ItemAssetsCollection.GetMetaData(_srcId);
+            var dst = ItemAssetsCollection.GetMetaData(_dstId);
+            _title.text = "Bitcoin Panel";
+            var sb = new StringBuilder();
+            sb.AppendLine($"用 {src.DisplayName} 兑换 {dst.DisplayName}");
+            sb.AppendLine($"兑换比例：{_perClick}:{_perClick}（每次 {_perClick} 个）");
+            sb.AppendLine($"你当前持有：{ItemUtilities.GetItemCount(_srcId)} 个");
+            _desc.text = sb.ToString();
+        }
+
+        void BuildUI()
+        {
+            var rt = gameObject.GetComponent<RectTransform>();
+            if (rt == null) rt = gameObject.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0, 0);
+            rt.anchorMax = new Vector2(1, 1);
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            // 标题
+            var titleGO = new GameObject("Title", typeof(RectTransform));
+            titleGO.transform.SetParent(transform, false);
+            _title = titleGO.AddComponent<TextMeshProUGUI>();
+            _title.raycastTarget = false;
+            _title.fontSize = 28;
+            _title.alignment = TextAlignmentOptions.Left;
+            var trTitle = (RectTransform)titleGO.transform;
+            trTitle.anchorMin = new Vector2(0, 1);
+            trTitle.anchorMax = new Vector2(1, 1);
+            trTitle.pivot = new Vector2(0, 1);
+            trTitle.sizeDelta = new Vector2(0, 60);
+            trTitle.anchoredPosition = new Vector2(16, -16);
+
+            // 描述
+            var descGO = new GameObject("Desc", typeof(RectTransform));
+            descGO.transform.SetParent(transform, false);
+            _desc = descGO.AddComponent<TextMeshProUGUI>();
+            _desc.raycastTarget = false;
+            _desc.fontSize = 22;
+            _desc.alignment = TextAlignmentOptions.TopLeft;
+            var trDesc = (RectTransform)descGO.transform;
+            trDesc.anchorMin = new Vector2(0, 1);
+            trDesc.anchorMax = new Vector2(1, 1);
+            trDesc.pivot = new Vector2(0, 1);
+            trDesc.sizeDelta = new Vector2(-32, 160);
+            trDesc.anchoredPosition = new Vector2(16, -80);
+
+            // 按钮容器
+            var btnRoot = new GameObject("Buttons", typeof(RectTransform));
+            btnRoot.transform.SetParent(transform, false);
+            var trBtn = (RectTransform)btnRoot.transform;
+            trBtn.anchorMin = new Vector2(0, 1);
+            trBtn.anchorMax = new Vector2(0, 1);
+            trBtn.pivot = new Vector2(0, 1);
+            trBtn.anchoredPosition = new Vector2(16, -260);
+            trBtn.sizeDelta = new Vector2(480, 60);
+
+            _btnOnce = CreateButton(btnRoot.transform, "兑换 x1", new Vector2(0, 0));
+            _btnOnce.onClick.AddListener(() => Exchange(_perClick).Forget());
+
+            _btnFive = CreateButton(btnRoot.transform, "兑换 x5", new Vector2(160, 0));
+            _btnFive.onClick.AddListener(() => Exchange(_perClick * 5).Forget());
+        }
+
+        Button CreateButton(Transform parent, string text, Vector2 offset)
+        {
+            var go = new GameObject(text, typeof(RectTransform), typeof(Button), typeof(Image));
+            go.transform.SetParent(parent, false);
+            var rt = (RectTransform)go.transform;
+            rt.anchorMin = new Vector2(0, 1);
+            rt.anchorMax = new Vector2(0, 1);
+            rt.pivot = new Vector2(0, 1);
+            rt.sizeDelta = new Vector2(140, 44);
+            rt.anchoredPosition = offset;
+
+            var labelGO = new GameObject("Label", typeof(RectTransform));
+            labelGO.transform.SetParent(go.transform, false);
+            var label = labelGO.AddComponent<TextMeshProUGUI>();
+            label.text = text;
+            label.alignment = TextAlignmentOptions.Center;
+            label.fontSize = 20;
+            var rtLabel = (RectTransform)labelGO.transform;
+            rtLabel.anchorMin = new Vector2(0, 0);
+            rtLabel.anchorMax = new Vector2(1, 1);
+            rtLabel.offsetMin = Vector2.zero;
+            rtLabel.offsetMax = Vector2.zero;
+
+            var btn = go.GetComponent<Button>();
+            var img = go.GetComponent<Image>();
+            img.type = Image.Type.Sliced; // 使用默认样式即可
+            return btn;
+        }
+
+        async UniTaskVoid Exchange(int amount)
+        {
+            if (_market == null || amount <= 0) return;
+
+            long have = ItemUtilities.GetItemCount(_srcId);
+            if (have < amount)
+            {
+                NotificationText.Push($"需要 {_perClick}x{amount/_perClick}，当前不足（持有 {have}）");
+                return;
+            }
+
+            // 1) 支付：消耗 bitcoin
+            var pay = new Cost((_srcId, amount));
+            // 参数解释通常是两种开关，常用 false,false（不从特殊来源扣/不忽略校验）
+            // 若你希望兼容性更高，也可以先尝试 pay.Pay(false, false)，失败再试其它组合
+            if (!pay.Pay(false, false))
+            {
+                NotificationText.Push("扣除原料失败");     // 如果没有这个类，就换成 Debug.Log
+                return;
+            }
+
+            // 2) 返还：获得 刘涛
+            //var ret = new Cost((_dstId, amount));
+            //// Return(directToBuffer, toPlayerInventory, slotIndex, outItems)
+            //// 通常：directToBuffer=true 放到“缓冲/仓储”；toPlayerInventory=false 不直接进背包；slotIndex 用 -1/0；outItems 可传 null
+            //await ret.Return(true, false, -1, null);
+            for (int i = 0; i < amount; i++)
+            {
+                var item = ItemAssetsCollection.InstantiateSync(_dstId);
+                ItemUtilities.SendToPlayerStorage(item, true);
+            }
+
+            NotificationText.Push($"兑换成功：获得 {ItemAssetsCollection.GetMetaData(_dstId).DisplayName} x{amount}");
+            RefreshTexts();
+        }
+    }
+}
